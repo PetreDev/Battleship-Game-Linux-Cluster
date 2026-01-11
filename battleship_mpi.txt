@@ -1,0 +1,1680 @@
+#!/bin/bash
+
+# ============================================================================
+# BATTLESHIP MPI CLUSTER GAME
+# ============================================================================
+# Author: Petre Temelko <petre.temelko@student.um.si>
+# Description: Multiplayer Battleship game using MPI on Docker containers
+#
+# This script implements a distributed Battleship game where:
+# - Computer 0 (comp0): Web server host - displays game to external viewers
+# - Computer 1 (comp1): Master/Referee - controls game logic via MPI
+# - Computers 2-10 (comp2-comp10): Players - controlled by the master
+#
+# The game uses MPI (Message Passing Interface) for communication between
+# the master and player nodes. Each player takes turns attacking other
+# players' ships, with 1 second between moves.
+#
+# GAME RULES:
+# - 20x20 game field per player
+# - Ships: 2 of each length (5, 4, 3, 2, 1 units) = 10 ships per player
+# - Players take turns: comp2 → comp3 → ... → comp10 → comp2 ...
+# - Game ends when all ships of all but one player are sunk
+# - Player with most hits wins
+#
+# CUSTOM MODIFICATIONS (3 changes to standard Battleship):
+# 1. POWER SHIPS: Ships of length 5 are "Power Ships" - when you sink one,
+#    you get an extra turn immediately
+# 2. STORM ZONES: Every 10 rounds, a random 3x3 "storm zone" appears on
+#    each player's board - attacks in storm zones automatically miss
+# 3. CRITICAL HIT: Every 5th successful hit becomes a "critical hit" that
+#    also reveals one adjacent cell
+#
+# USAGE: chmod +x battleship_mpi.txt && ./battleship_mpi.txt
+# ============================================================================
+
+set -e  # Exit on error
+
+# ----------------------------------------------------------------------------
+# STEP 0: Configuration Variables
+# ----------------------------------------------------------------------------
+# These variables define the cluster setup and game parameters
+
+# Number of containers (0=host, 1=master, 2-10=players)
+N=11
+
+# Docker configuration
+IMAGE_NAME="battleship-mpi-cluster"
+SSH_USER="student"
+KEY_NAME="id_rsa_cluster"
+PRIVATE_KEY="./${KEY_NAME}"
+PUBLIC_KEY="./${KEY_NAME}.pub"
+NETWORK_NAME="battleship-network"
+SUBNET="172.20.0.0/16"
+GATEWAY="172.20.0.1"
+
+# Game configuration
+GRID_SIZE=20
+NUM_PLAYERS=9  # Players 2-10
+WEB_PORT=8080
+
+echo "============================================================================"
+echo "BATTLESHIP MPI CLUSTER GAME - Starting Setup"
+echo "============================================================================"
+echo ""
+echo "Configuration:"
+echo "  - Total containers: $N (comp0 to comp$((N-1)))"
+echo "  - Grid size: ${GRID_SIZE}x${GRID_SIZE}"
+echo "  - Number of players: $NUM_PLAYERS (comp2 to comp10)"
+echo "  - Web interface port: $WEB_PORT"
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 1: Clean up any existing cluster
+# ----------------------------------------------------------------------------
+# Remove old containers, network, and images to ensure clean state
+
+echo "=== Step 1: Cleaning up existing resources ==="
+
+echo "Stopping and removing existing containers..."
+for ((i=0; i<N; i++)); do
+    docker stop "comp${i}" 2>&1 || true
+    docker rm "comp${i}" 2>&1 || true
+done
+
+echo "Removing existing network..."
+docker network rm "${NETWORK_NAME}" 2>&1 || true
+
+echo "Cleanup complete."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 2: Create Dockerfile with MPI and web server support
+# ----------------------------------------------------------------------------
+# The Dockerfile includes:
+# - Ubuntu 22.04 as base
+# - OpenMPI for distributed computing
+# - Python3 + Flask for web server
+# - SSH server for container communication
+# - Build tools for compiling MPI programs
+
+echo "=== Step 2: Creating Dockerfile ==="
+
+cat > Dockerfile << 'DOCKERFILE_END'
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install all required packages:
+# - openssh-server: SSH daemon for container communication
+# - openmpi-bin, libopenmpi-dev: MPI implementation and development files
+# - python3, python3-pip: Python for web server
+# - build-essential: GCC and make for compiling C programs
+# - pssh: Parallel SSH for multi-node commands
+# - sudo: For privilege escalation if needed
+RUN apt-get update && \
+    apt-get install -y \
+        openssh-server \
+        openmpi-bin \
+        libopenmpi-dev \
+        python3 \
+        python3-pip \
+        build-essential \
+        pssh \
+        sudo \
+        curl \
+        net-tools && \
+    pip3 install flask && \
+    mkdir -p /var/run/sshd && \
+    rm -rf /var/lib/apt/lists/*
+
+# Create student user for SSH access
+RUN useradd -m -s /bin/bash student && \
+    mkdir -p /home/student/.ssh && \
+    chown -R student:student /home/student
+
+# Configure OpenMPI to allow running as root (needed for some setups)
+ENV OMPI_ALLOW_RUN_AS_ROOT=1
+ENV OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
+
+# Expose SSH and web ports
+EXPOSE 22 8080
+
+CMD ["/usr/sbin/sshd", "-D"]
+DOCKERFILE_END
+
+echo "Dockerfile created with MPI and Flask support."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 3: Build Docker image
+# ----------------------------------------------------------------------------
+# Build the container image with all required software
+
+echo "=== Step 3: Building Docker image ==="
+docker build -t "${IMAGE_NAME}" .
+echo "Docker image '${IMAGE_NAME}' built successfully."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 4: Create Docker network
+# ----------------------------------------------------------------------------
+# Create isolated network for container communication
+
+echo "=== Step 4: Creating Docker network ==="
+docker network create --subnet="${SUBNET}" --gateway="${GATEWAY}" "${NETWORK_NAME}"
+echo "Docker network '${NETWORK_NAME}' created with subnet ${SUBNET}."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 5: Generate SSH key pair
+# ----------------------------------------------------------------------------
+# Generate RSA keys for passwordless SSH between containers
+
+echo "=== Step 5: Generating SSH keys ==="
+if [ ! -f "${PRIVATE_KEY}" ]; then
+    ssh-keygen -t rsa -b 4096 -f "${PRIVATE_KEY}" -N "" -C "battleship-cluster-key"
+    echo "New SSH key pair generated."
+else
+    echo "Using existing SSH key pair."
+fi
+chmod 600 "${PRIVATE_KEY}"
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 6: Create all container instances
+# ----------------------------------------------------------------------------
+# Create N containers (comp0 to comp10) with static IPs
+
+echo "=== Step 6: Creating $N container instances ==="
+
+declare -a CONTAINER_IPS
+
+for ((i=0; i<N; i++)); do
+    CONTAINER_NAME="comp${i}"
+    IP_ADDR="172.20.0.$((i + 10))"  # comp0=172.20.0.10, comp1=172.20.0.11, etc.
+    HOST_PORT="$((i + 2222))"        # comp0=2222, comp1=2223, etc.
+    
+    CONTAINER_IPS[$i]="${IP_ADDR}"
+    
+    echo "Creating container ${CONTAINER_NAME} with IP ${IP_ADDR}..."
+    
+    # Run container with networking and port mappings
+    # comp0 also exposes port 8080 for web interface
+    if [ $i -eq 0 ]; then
+        docker run -d \
+            --name "${CONTAINER_NAME}" \
+            --hostname "${CONTAINER_NAME}" \
+            --network "${NETWORK_NAME}" \
+            --ip "${IP_ADDR}" \
+            -p "${HOST_PORT}:22" \
+            -p "${WEB_PORT}:8080" \
+            "${IMAGE_NAME}"
+    else
+        docker run -d \
+            --name "${CONTAINER_NAME}" \
+            --hostname "${CONTAINER_NAME}" \
+            --network "${NETWORK_NAME}" \
+            --ip "${IP_ADDR}" \
+            -p "${HOST_PORT}:22" \
+            "${IMAGE_NAME}"
+    fi
+    
+    echo "Container ${CONTAINER_NAME} started."
+done
+
+echo "All containers created."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 7: Wait for containers to initialize
+# ----------------------------------------------------------------------------
+
+echo "=== Step 7: Waiting for containers to initialize ==="
+sleep 5
+echo "Containers initialized."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 8: Setup SSH keys and hostname resolution
+# ----------------------------------------------------------------------------
+# Configure SSH access between all containers
+
+echo "=== Step 8: Setting up SSH keys and hostnames ==="
+
+# Create hosts file content
+HOSTS_CONTENT=""
+for ((i=0; i<N; i++)); do
+    HOSTS_CONTENT="${HOSTS_CONTENT}${CONTAINER_IPS[$i]} comp${i}\n"
+done
+
+# Setup each container
+for ((i=0; i<N; i++)); do
+    CONTAINER_NAME="comp${i}"
+    echo "Setting up ${CONTAINER_NAME}..."
+    
+    # Copy public key to authorized_keys
+    docker cp "${PUBLIC_KEY}" "${CONTAINER_NAME}:/home/${SSH_USER}/.ssh/authorized_keys"
+    docker exec "${CONTAINER_NAME}" chown "${SSH_USER}:${SSH_USER}" "/home/${SSH_USER}/.ssh/authorized_keys"
+    docker exec "${CONTAINER_NAME}" chmod 600 "/home/${SSH_USER}/.ssh/authorized_keys"
+    
+    # Copy private key for SSH between containers
+    docker cp "${PRIVATE_KEY}" "${CONTAINER_NAME}:/home/${SSH_USER}/.ssh/id_rsa"
+    docker exec "${CONTAINER_NAME}" chown "${SSH_USER}:${SSH_USER}" "/home/${SSH_USER}/.ssh/id_rsa"
+    docker exec "${CONTAINER_NAME}" chmod 600 "/home/${SSH_USER}/.ssh/id_rsa"
+    
+    # Update /etc/hosts
+    echo -e "${HOSTS_CONTENT}" | docker exec -i "${CONTAINER_NAME}" sh -c 'cat >> /etc/hosts'
+    
+    echo "${CONTAINER_NAME} SSH setup complete."
+done
+
+echo "SSH configuration complete."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 9: Setup SSH known_hosts for seamless connectivity
+# ----------------------------------------------------------------------------
+# Pre-populate known_hosts to avoid host key verification prompts
+
+echo "=== Step 9: Setting up SSH known_hosts ==="
+
+KNOWN_HOSTS_FILE="/tmp/battleship_known_hosts"
+rm -f "${KNOWN_HOSTS_FILE}"
+
+# Collect SSH host keys from all containers
+for ((i=0; i<N; i++)); do
+    CONTAINER_NAME="comp${i}"
+    CONTAINER_IP="${CONTAINER_IPS[$i]}"
+    
+    echo "Collecting SSH key from ${CONTAINER_NAME}..."
+    
+    HOST_KEY=$(docker exec "${CONTAINER_NAME}" ssh-keygen -f /etc/ssh/ssh_host_rsa_key -y 2>&1)
+    if [ -n "${HOST_KEY}" ]; then
+        echo "${CONTAINER_NAME} ${HOST_KEY}" >> "${KNOWN_HOSTS_FILE}"
+        echo "${CONTAINER_IP} ${HOST_KEY}" >> "${KNOWN_HOSTS_FILE}"
+        echo "comp${i} ${HOST_KEY}" >> "${KNOWN_HOSTS_FILE}"
+    fi
+done
+
+# Distribute known_hosts to all containers
+for ((i=0; i<N; i++)); do
+    CONTAINER_NAME="comp${i}"
+    echo "Installing known_hosts in ${CONTAINER_NAME}..."
+    docker cp "${KNOWN_HOSTS_FILE}" "${CONTAINER_NAME}:/home/${SSH_USER}/.ssh/known_hosts"
+    docker exec "${CONTAINER_NAME}" chown "${SSH_USER}:${SSH_USER}" "/home/${SSH_USER}/.ssh/known_hosts"
+    docker exec "${CONTAINER_NAME}" chmod 644 "/home/${SSH_USER}/.ssh/known_hosts"
+done
+
+rm -f "${KNOWN_HOSTS_FILE}"
+echo "Known hosts configuration complete."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 10: Create MPI hostfile
+# ----------------------------------------------------------------------------
+# Create hostfile for MPI with all participating nodes (comp1 as master, comp2-10 as workers)
+
+echo "=== Step 10: Creating MPI hostfile ==="
+
+# Create MPI hostfile on comp1
+MPI_HOSTFILE="/home/${SSH_USER}/mpi_hostfile"
+
+docker exec comp1 bash -c "cat > ${MPI_HOSTFILE} << 'EOF'
+# MPI Hostfile for Battleship Game
+# Format: hostname slots=N
+# comp1 is the master (rank 0)
+# comp2-comp10 are players (ranks 1-9)
+comp1 slots=1
+comp2 slots=1
+comp3 slots=1
+comp4 slots=1
+comp5 slots=1
+comp6 slots=1
+comp7 slots=1
+comp8 slots=1
+comp9 slots=1
+comp10 slots=1
+EOF"
+
+docker exec comp1 chown "${SSH_USER}:${SSH_USER}" "${MPI_HOSTFILE}"
+
+echo "MPI hostfile created on comp1."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 11: Create the Battleship MPI Game (C Source Code)
+# ----------------------------------------------------------------------------
+# This is the main game logic implemented in C using MPI
+#
+# ARCHITECTURE:
+# - Rank 0 (comp1): Master/Referee - controls game flow, validates moves
+# - Ranks 1-9 (comp2-comp10): Players - each has their own game board
+#
+# MPI COMMUNICATION:
+# - Master sends game state to current player (MPI_Send)
+# - Player receives state (MPI_Recv)
+# - Player sends move to master (MPI_Send)
+# - Master validates and sends result (MPI_Send)
+#
+# CUSTOM MODIFICATIONS IMPLEMENTED:
+# 1. POWER SHIPS: Length-5 ships grant extra turn when sunk
+# 2. STORM ZONES: 3x3 zones that block attacks, change every 10 rounds
+# 3. CRITICAL HIT: Every 5th hit reveals an adjacent cell
+
+echo "=== Step 11: Creating Battleship MPI game source code ==="
+
+# Create C source file locally first, then copy to container
+cat > /tmp/battleship.c << 'BATTLESHIP_CODE'
+/*
+ * BATTLESHIP MPI GAME
+ * ===================
+ * A distributed multiplayer battleship game using MPI.
+ *
+ * Author: Petre Temelko <petre.temelko@student.um.si>
+ *
+ * CUSTOM MODIFICATIONS:
+ * 1. POWER SHIPS: Ships of length 5 grant an extra turn when sunk
+ * 2. STORM ZONES: 3x3 areas that block attacks, move every 10 rounds
+ * 3. CRITICAL HIT: Every 5th hit reveals one adjacent cell
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <mpi.h>
+
+/* Game Constants */
+#define GRID_SIZE 20
+#define NUM_PLAYERS 9
+#define NUM_SHIP_TYPES 5
+#define SHIPS_PER_TYPE 2
+#define TOTAL_SHIPS (NUM_SHIP_TYPES * SHIPS_PER_TYPE)
+
+/* Cell States */
+#define CELL_EMPTY 0
+#define CELL_SHIP 1
+#define CELL_HIT 2
+#define CELL_MISS 3
+#define CELL_STORM 4
+
+/* Ship Lengths */
+static const int SHIP_LENGTHS[NUM_SHIP_TYPES] = {5, 4, 3, 2, 1};
+
+/* Message Tags for MPI Communication */
+#define TAG_GAME_STATE 1
+#define TAG_PLAYER_MOVE 2
+#define TAG_MOVE_RESULT 3
+#define TAG_GAME_OVER 4
+
+/* Structures */
+typedef struct {
+    int grid[GRID_SIZE][GRID_SIZE];           /* Player's ship grid */
+    int hits_taken;                            /* Number of hits received */
+    int ships_remaining;                       /* Ships still afloat */
+    int is_alive;                              /* 1 if player still in game */
+} PlayerBoard;
+
+typedef struct {
+    int x;
+    int y;
+    int target_player;                         /* Which player to attack (1-9) */
+} Move;
+
+typedef struct {
+    int hit;                                   /* 1 if hit, 0 if miss */
+    int sunk;                                  /* 1 if ship was sunk */
+    int ship_length;                           /* Length of sunk ship (for power ship check) */
+    int critical_reveal_x;                     /* Critical hit reveal coords (-1 if none) */
+    int critical_reveal_y;
+    int critical_reveal_state;                 /* What was revealed */
+    int extra_turn;                            /* 1 if player gets extra turn */
+    int game_over;                             /* 1 if game ended */
+    int winner;                                /* Winner rank if game over */
+} MoveResult;
+
+typedef struct {
+    int round;
+    int current_player;                        /* Current player rank (1-9) */
+    int players_alive;
+    int storm_x;                               /* Storm zone top-left corner */
+    int storm_y;
+    int hit_counts[NUM_PLAYERS + 1];          /* Hits by each player */
+    int player_alive[NUM_PLAYERS + 1];        /* Which players are alive */
+    int visible_grid[NUM_PLAYERS + 1][GRID_SIZE][GRID_SIZE]; /* What each player can see */
+} GameState;
+
+/* Global Game Variables */
+PlayerBoard player_boards[NUM_PLAYERS + 1];
+GameState game_state;
+int total_hits = 0;
+FILE *game_log;
+
+/* Function Prototypes */
+void init_game(void);
+void place_ships(int player);
+int can_place_ship(int player, int x, int y, int length, int horizontal);
+void place_ship(int player, int x, int y, int length, int horizontal);
+void update_storm_zone(void);
+int is_in_storm_zone(int x, int y);
+MoveResult process_move(int attacker, Move *move);
+void broadcast_game_state(void);
+void log_move(int player, Move *move, MoveResult *result);
+void write_game_state_html(void);
+int check_game_over(void);
+
+/* Initialize the game */
+void init_game(void) {
+    int i, j, p;
+    
+    game_state.round = 0;
+    game_state.current_player = 1;
+    game_state.players_alive = NUM_PLAYERS;
+    game_state.storm_x = rand() % (GRID_SIZE - 3);
+    game_state.storm_y = rand() % (GRID_SIZE - 3);
+    
+    for (i = 0; i <= NUM_PLAYERS; i++) {
+        game_state.hit_counts[i] = 0;
+        game_state.player_alive[i] = (i > 0) ? 1 : 0;
+        
+        for (j = 0; j < GRID_SIZE; j++) {
+            for (p = 0; p < GRID_SIZE; p++) {
+                game_state.visible_grid[i][j][p] = CELL_EMPTY;
+            }
+        }
+    }
+    
+    /* Initialize player boards */
+    for (p = 1; p <= NUM_PLAYERS; p++) {
+        player_boards[p].hits_taken = 0;
+        player_boards[p].ships_remaining = TOTAL_SHIPS;
+        player_boards[p].is_alive = 1;
+        
+        for (i = 0; i < GRID_SIZE; i++) {
+            for (j = 0; j < GRID_SIZE; j++) {
+                player_boards[p].grid[i][j] = CELL_EMPTY;
+            }
+        }
+        
+        /* Place ships for this player */
+        place_ships(p);
+    }
+    
+    printf("[MASTER] Game initialized with %d players on %dx%d grid\n", 
+           NUM_PLAYERS, GRID_SIZE, GRID_SIZE);
+    printf("[MASTER] Initial storm zone at (%d, %d)\n", 
+           game_state.storm_x, game_state.storm_y);
+}
+
+/* Check if ship can be placed at position */
+int can_place_ship(int player, int x, int y, int length, int horizontal) {
+    int i;
+    
+    if (horizontal) {
+        if (x + length > GRID_SIZE) return 0;
+        for (i = 0; i < length; i++) {
+            if (player_boards[player].grid[y][x + i] != CELL_EMPTY) return 0;
+        }
+    } else {
+        if (y + length > GRID_SIZE) return 0;
+        for (i = 0; i < length; i++) {
+            if (player_boards[player].grid[y + i][x] != CELL_EMPTY) return 0;
+        }
+    }
+    return 1;
+}
+
+/* Place a ship at position */
+void place_ship(int player, int x, int y, int length, int horizontal) {
+    int i;
+    
+    if (horizontal) {
+        for (i = 0; i < length; i++) {
+            player_boards[player].grid[y][x + i] = length; /* Store ship length as cell value */
+        }
+    } else {
+        for (i = 0; i < length; i++) {
+            player_boards[player].grid[y + i][x] = length;
+        }
+    }
+}
+
+/* Place all ships for a player randomly */
+void place_ships(int player) {
+    int ship_type, ship_num, length;
+    int x, y, horizontal;
+    int attempts;
+    
+    for (ship_type = 0; ship_type < NUM_SHIP_TYPES; ship_type++) {
+        length = SHIP_LENGTHS[ship_type];
+        
+        for (ship_num = 0; ship_num < SHIPS_PER_TYPE; ship_num++) {
+            attempts = 0;
+            
+            do {
+                x = rand() % GRID_SIZE;
+                y = rand() % GRID_SIZE;
+                horizontal = rand() % 2;
+                attempts++;
+            } while (!can_place_ship(player, x, y, length, horizontal) && attempts < 1000);
+            
+            if (attempts < 1000) {
+                place_ship(player, x, y, length, horizontal);
+                printf("[MASTER] Player %d: Placed ship of length %d at (%d,%d) %s\n",
+                       player, length, x, y, horizontal ? "horizontal" : "vertical");
+            }
+        }
+    }
+}
+
+/* Update storm zone position (every 10 rounds) */
+void update_storm_zone(void) {
+    if (game_state.round % 10 == 0 && game_state.round > 0) {
+        game_state.storm_x = rand() % (GRID_SIZE - 3);
+        game_state.storm_y = rand() % (GRID_SIZE - 3);
+        printf("[MASTER] STORM ZONE moved to (%d, %d)!\n", 
+               game_state.storm_x, game_state.storm_y);
+    }
+}
+
+/* Check if coordinates are in storm zone */
+int is_in_storm_zone(int x, int y) {
+    return (x >= game_state.storm_x && x < game_state.storm_x + 3 &&
+            y >= game_state.storm_y && y < game_state.storm_y + 3);
+}
+
+/* Process a player's move */
+MoveResult process_move(int attacker, Move *move) {
+    MoveResult result;
+    int target = move->target_player;
+    int x = move->x;
+    int y = move->y;
+    int cell_value;
+    int i, j, found_ship;
+    
+    memset(&result, 0, sizeof(result));
+    result.critical_reveal_x = -1;
+    result.critical_reveal_y = -1;
+    
+    printf("[MASTER] Player %d attacks Player %d at (%d, %d)\n", 
+           attacker, target, x, y);
+    
+    /* Validate move */
+    if (target < 1 || target > NUM_PLAYERS || target == attacker) {
+        printf("[MASTER] Invalid target player\n");
+        result.hit = 0;
+        return result;
+    }
+    
+    if (x < 0 || x >= GRID_SIZE || y < 0 || y >= GRID_SIZE) {
+        printf("[MASTER] Invalid coordinates\n");
+        result.hit = 0;
+        return result;
+    }
+    
+    if (!player_boards[target].is_alive) {
+        printf("[MASTER] Target player is already eliminated\n");
+        result.hit = 0;
+        return result;
+    }
+    
+    /* MODIFICATION 2: Check storm zone */
+    if (is_in_storm_zone(x, y)) {
+        printf("[MASTER] Attack blocked by STORM ZONE!\n");
+        result.hit = 0;
+        game_state.visible_grid[attacker][y][x] = CELL_STORM;
+        return result;
+    }
+    
+    /* Check if already attacked this cell */
+    cell_value = player_boards[target].grid[y][x];
+    
+    if (cell_value == CELL_HIT || cell_value == CELL_MISS) {
+        printf("[MASTER] Cell already attacked\n");
+        result.hit = 0;
+        return result;
+    }
+    
+    /* Process the attack */
+    if (cell_value > 0 && cell_value <= 5) {  /* It's a ship! */
+        result.hit = 1;
+        result.ship_length = cell_value;
+        player_boards[target].grid[y][x] = CELL_HIT;
+        player_boards[target].hits_taken++;
+        game_state.hit_counts[attacker]++;
+        total_hits++;
+        
+        printf("[MASTER] HIT! Ship of length %d\n", cell_value);
+        
+        /* Update visible grid */
+        game_state.visible_grid[attacker][y][x] = CELL_HIT;
+        
+        /* Check if ship is sunk */
+        found_ship = 0;
+        for (i = 0; i < GRID_SIZE && !found_ship; i++) {
+            for (j = 0; j < GRID_SIZE && !found_ship; j++) {
+                if (player_boards[target].grid[i][j] == cell_value) {
+                    found_ship = 1;
+                }
+            }
+        }
+        
+        if (!found_ship) {
+            result.sunk = 1;
+            player_boards[target].ships_remaining--;
+            printf("[MASTER] SHIP SUNK! Player %d has %d ships remaining\n",
+                   target, player_boards[target].ships_remaining);
+            
+            /* MODIFICATION 1: Power Ship - length 5 grants extra turn */
+            if (cell_value == 5) {
+                result.extra_turn = 1;
+                printf("[MASTER] POWER SHIP sunk! Player %d gets an EXTRA TURN!\n", attacker);
+            }
+            
+            /* Check if player is eliminated */
+            if (player_boards[target].ships_remaining == 0) {
+                player_boards[target].is_alive = 0;
+                game_state.player_alive[target] = 0;
+                game_state.players_alive--;
+                printf("[MASTER] Player %d ELIMINATED!\n", target);
+            }
+        }
+        
+        /* MODIFICATION 3: Critical hit every 5th hit */
+        if (game_state.hit_counts[attacker] % 5 == 0) {
+            /* Reveal an adjacent cell */
+            int dx[] = {-1, 0, 1, 0};
+            int dy[] = {0, -1, 0, 1};
+            int d;
+            
+            for (d = 0; d < 4; d++) {
+                int nx = x + dx[d];
+                int ny = y + dy[d];
+                
+                if (nx >= 0 && nx < GRID_SIZE && ny >= 0 && ny < GRID_SIZE) {
+                    int ncell = player_boards[target].grid[ny][nx];
+                    if (ncell != CELL_HIT && ncell != CELL_MISS) {
+                        result.critical_reveal_x = nx;
+                        result.critical_reveal_y = ny;
+                        result.critical_reveal_state = (ncell > 0 && ncell <= 5) ? CELL_SHIP : CELL_EMPTY;
+                        game_state.visible_grid[attacker][ny][nx] = result.critical_reveal_state;
+                        printf("[MASTER] CRITICAL HIT! Revealed cell (%d, %d)\n", nx, ny);
+                        break;
+                    }
+                }
+            }
+        }
+    } else {
+        result.hit = 0;
+        player_boards[target].grid[y][x] = CELL_MISS;
+        game_state.visible_grid[attacker][y][x] = CELL_MISS;
+        printf("[MASTER] MISS!\n");
+    }
+    
+    /* Check if game is over */
+    result.game_over = check_game_over();
+    if (result.game_over) {
+        int max_hits = 0;
+        int winner = 1;
+        
+        for (i = 1; i <= NUM_PLAYERS; i++) {
+            if (game_state.hit_counts[i] > max_hits) {
+                max_hits = game_state.hit_counts[i];
+                winner = i;
+            }
+        }
+        result.winner = winner;
+        printf("[MASTER] GAME OVER! Winner is Player %d with %d hits!\n", winner, max_hits);
+    }
+    
+    return result;
+}
+
+/* Check if game is over */
+int check_game_over(void) {
+    return (game_state.players_alive <= 1);
+}
+
+/* Write game state to HTML file for web display */
+void write_game_state_html(void) {
+    FILE *f;
+    int p, i, j;
+    
+    f = fopen("/home/student/game_state.json", "w");
+    if (!f) return;
+    
+    fprintf(f, "{\n");
+    fprintf(f, "  \"round\": %d,\n", game_state.round);
+    fprintf(f, "  \"current_player\": %d,\n", game_state.current_player);
+    fprintf(f, "  \"players_alive\": %d,\n", game_state.players_alive);
+    fprintf(f, "  \"storm_x\": %d,\n", game_state.storm_x);
+    fprintf(f, "  \"storm_y\": %d,\n", game_state.storm_y);
+    fprintf(f, "  \"grid_size\": %d,\n", GRID_SIZE);
+    
+    /* Player stats */
+    fprintf(f, "  \"players\": [\n");
+    for (p = 1; p <= NUM_PLAYERS; p++) {
+        fprintf(f, "    {\n");
+        fprintf(f, "      \"id\": %d,\n", p);
+        fprintf(f, "      \"alive\": %d,\n", game_state.player_alive[p]);
+        fprintf(f, "      \"hits\": %d,\n", game_state.hit_counts[p]);
+        fprintf(f, "      \"ships_remaining\": %d,\n", player_boards[p].ships_remaining);
+        
+        /* Player's own grid (shows ships) */
+        fprintf(f, "      \"grid\": [\n");
+        for (i = 0; i < GRID_SIZE; i++) {
+            fprintf(f, "        [");
+            for (j = 0; j < GRID_SIZE; j++) {
+                int val = player_boards[p].grid[i][j];
+                /* Convert ship values to generic ship indicator */
+                if (val > 0 && val <= 5) val = 1;
+                fprintf(f, "%d%s", val, j < GRID_SIZE - 1 ? "," : "");
+            }
+            fprintf(f, "]%s\n", i < GRID_SIZE - 1 ? "," : "");
+        }
+        fprintf(f, "      ]\n");
+        fprintf(f, "    }%s\n", p < NUM_PLAYERS ? "," : "");
+    }
+    fprintf(f, "  ]\n");
+    fprintf(f, "}\n");
+    
+    fclose(f);
+}
+
+/* Main game loop for master */
+void master_game_loop(void) {
+    int current_player;
+    int game_running = 1;
+    Move move;
+    MoveResult result;
+    MPI_Status status;
+    
+    printf("\n[MASTER] ========================================\n");
+    printf("[MASTER] BATTLESHIP GAME STARTING!\n");
+    printf("[MASTER] ========================================\n\n");
+    
+    /* Initial game state output */
+    write_game_state_html();
+    
+    while (game_running) {
+        current_player = game_state.current_player;
+        
+        /* Skip eliminated players */
+        if (!game_state.player_alive[current_player]) {
+            game_state.current_player = (current_player % NUM_PLAYERS) + 1;
+            continue;
+        }
+        
+        printf("\n[MASTER] Round %d - Player %d's turn\n", 
+               game_state.round, current_player);
+        
+        /* MODIFICATION 2: Update storm zone every 10 rounds */
+        update_storm_zone();
+        
+        /* Send game state to player */
+        printf("[MASTER] Sending game state to Player %d (rank %d)...\n", 
+               current_player, current_player);
+        MPI_Send(&game_state, sizeof(GameState), MPI_BYTE, 
+                 current_player, TAG_GAME_STATE, MPI_COMM_WORLD);
+        
+        /* Receive move from player */
+        printf("[MASTER] Waiting for move from Player %d...\n", current_player);
+        MPI_Recv(&move, sizeof(Move), MPI_BYTE, 
+                 current_player, TAG_PLAYER_MOVE, MPI_COMM_WORLD, &status);
+        
+        /* Process the move */
+        result = process_move(current_player, &move);
+        
+        /* Send result back to player */
+        printf("[MASTER] Sending result to Player %d...\n", current_player);
+        MPI_Send(&result, sizeof(MoveResult), MPI_BYTE, 
+                 current_player, TAG_MOVE_RESULT, MPI_COMM_WORLD);
+        
+        /* Update HTML file for web display */
+        write_game_state_html();
+        
+        /* Check for game over */
+        if (result.game_over) {
+            game_running = 0;
+            printf("\n[MASTER] ========================================\n");
+            printf("[MASTER] GAME OVER!\n");
+            printf("[MASTER] Winner: Player %d with %d hits!\n", 
+                   result.winner, game_state.hit_counts[result.winner]);
+            printf("[MASTER] ========================================\n");
+            
+            /* Send game over to all players */
+            int p;
+            for (p = 1; p <= NUM_PLAYERS; p++) {
+                MPI_Send(&result, sizeof(MoveResult), MPI_BYTE, 
+                         p, TAG_GAME_OVER, MPI_COMM_WORLD);
+            }
+        } else {
+            /* MODIFICATION 1: Check for extra turn */
+            if (result.extra_turn) {
+                printf("[MASTER] Player %d gets an extra turn!\n", current_player);
+                /* Don't advance to next player */
+            } else {
+                /* Move to next player */
+                game_state.current_player = (current_player % NUM_PLAYERS) + 1;
+                
+                /* Skip to first alive player if needed */
+                while (!game_state.player_alive[game_state.current_player]) {
+                    game_state.current_player = 
+                        (game_state.current_player % NUM_PLAYERS) + 1;
+                }
+            }
+            
+            game_state.round++;
+        }
+        
+        /* 1 second delay between moves */
+        sleep(1);
+    }
+    
+    /* Final game state update */
+    write_game_state_html();
+    
+    printf("[MASTER] Game ended after %d rounds\n", game_state.round);
+}
+
+/* Player game loop */
+void player_game_loop(int rank) {
+    GameState local_state;
+    Move my_move;
+    MoveResult result;
+    MPI_Status status;
+    int game_running = 1;
+    int flag;
+    
+    printf("[PLAYER %d] Ready and waiting for game to start...\n", rank);
+    
+    srand(time(NULL) + rank * 1000);  /* Different seed for each player */
+    
+    while (game_running) {
+        /* Check for game over message first */
+        MPI_Iprobe(0, TAG_GAME_OVER, MPI_COMM_WORLD, &flag, &status);
+        if (flag) {
+            MPI_Recv(&result, sizeof(MoveResult), MPI_BYTE, 
+                     0, TAG_GAME_OVER, MPI_COMM_WORLD, &status);
+            printf("[PLAYER %d] Game over! Winner is Player %d\n", rank, result.winner);
+            break;
+        }
+        
+        /* Wait for game state from master */
+        MPI_Recv(&local_state, sizeof(GameState), MPI_BYTE, 
+                 0, TAG_GAME_STATE, MPI_COMM_WORLD, &status);
+        
+        printf("[PLAYER %d] Received game state - Round %d, my turn!\n", 
+               rank, local_state.round);
+        
+        /* Generate a move - simple AI: random target and position */
+        /* Choose a random alive target (not self) */
+        int target;
+        do {
+            target = (rand() % NUM_PLAYERS) + 1;
+        } while (target == rank || !local_state.player_alive[target]);
+        
+        /* Choose random coordinates (try to avoid already attacked cells) */
+        int x, y;
+        int attempts = 0;
+        do {
+            x = rand() % GRID_SIZE;
+            y = rand() % GRID_SIZE;
+            attempts++;
+        } while (local_state.visible_grid[rank][y][x] != CELL_EMPTY && attempts < 100);
+        
+        my_move.x = x;
+        my_move.y = y;
+        my_move.target_player = target;
+        
+        printf("[PLAYER %d] Attacking Player %d at (%d, %d)\n", 
+               rank, target, x, y);
+        
+        /* Send move to master */
+        MPI_Send(&my_move, sizeof(Move), MPI_BYTE, 
+                 0, TAG_PLAYER_MOVE, MPI_COMM_WORLD);
+        
+        /* Receive result */
+        MPI_Recv(&result, sizeof(MoveResult), MPI_BYTE, 
+                 0, TAG_MOVE_RESULT, MPI_COMM_WORLD, &status);
+        
+        if (result.hit) {
+            printf("[PLAYER %d] HIT!", rank);
+            if (result.sunk) {
+                printf(" SUNK a ship!");
+                if (result.extra_turn) {
+                    printf(" POWER SHIP - EXTRA TURN!");
+                }
+            }
+            if (result.critical_reveal_x >= 0) {
+                printf(" CRITICAL HIT - revealed (%d, %d)", 
+                       result.critical_reveal_x, result.critical_reveal_y);
+            }
+            printf("\n");
+        } else {
+            printf("[PLAYER %d] Miss...\n", rank);
+        }
+        
+        if (result.game_over) {
+            game_running = 0;
+            printf("[PLAYER %d] Game over! Winner is Player %d\n", rank, result.winner);
+        }
+    }
+    
+    printf("[PLAYER %d] Exiting...\n", rank);
+}
+
+/* Main function */
+int main(int argc, char *argv[]) {
+    int rank, size;
+    
+    MPI_Init(&argc, &argv);
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &size);
+    
+    printf("Process started: rank %d of %d\n", rank, size);
+    
+    if (size != NUM_PLAYERS + 1) {
+        if (rank == 0) {
+            printf("Error: This game requires exactly %d processes (1 master + %d players)\n",
+                   NUM_PLAYERS + 1, NUM_PLAYERS);
+        }
+        MPI_Finalize();
+        return 1;
+    }
+    
+    if (rank == 0) {
+        /* Master/Referee process */
+        printf("[MASTER] Initializing game...\n");
+        srand(time(NULL));
+        init_game();
+        master_game_loop();
+    } else {
+        /* Player process */
+        player_game_loop(rank);
+    }
+    
+    MPI_Finalize();
+    return 0;
+}
+BATTLESHIP_CODE
+
+# Copy to comp1
+docker cp /tmp/battleship.c comp1:/home/student/battleship.c
+docker exec comp1 chown "${SSH_USER}:${SSH_USER}" /home/student/battleship.c
+
+echo "Battleship MPI game source code created on comp1."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 12: Create Python Web Server for Game Visualization
+# ----------------------------------------------------------------------------
+# Flask web server that displays the game state in real-time
+
+echo "=== Step 12: Creating web server code ==="
+
+# Create Python web server file locally first
+cat > /tmp/web_server.py << 'WEBSERVER_EOF'
+#!/usr/bin/env python3
+"""
+Battleship MPI Game - Web Server
+================================
+Serves the game visualization interface.
+Reads game_state.json and displays the boards.
+
+Author: Petre Temelko <petre.temelko@student.um.si>
+"""
+
+from flask import Flask, jsonify
+import json
+import os
+
+app = Flask(__name__)
+
+HTML_TEMPLATE = '''<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Battleship MPI - Live Game</title>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: linear-gradient(135deg, #0a0a1a 0%, #1a1a3a 50%, #0a0a2a 100%);
+            min-height: 100vh;
+            font-family: 'Share Tech Mono', monospace;
+            color: #00ffff;
+            overflow-x: hidden;
+        }
+        body::before {
+            content: '';
+            position: fixed;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            background-image: 
+                linear-gradient(rgba(0, 255, 255, 0.03) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(0, 255, 255, 0.03) 1px, transparent 1px);
+            background-size: 50px 50px;
+            animation: gridMove 20s linear infinite;
+            pointer-events: none;
+            z-index: -1;
+        }
+        @keyframes gridMove {
+            0% { transform: translate(0, 0); }
+            100% { transform: translate(50px, 50px); }
+        }
+        header {
+            text-align: center;
+            padding: 30px 20px;
+            background: linear-gradient(180deg, rgba(0, 50, 80, 0.8) 0%, transparent 100%);
+            border-bottom: 2px solid #00ffff;
+            box-shadow: 0 0 30px rgba(0, 255, 255, 0.3);
+        }
+        h1 {
+            font-family: 'Orbitron', sans-serif;
+            font-size: 3em;
+            font-weight: 900;
+            text-transform: uppercase;
+            letter-spacing: 10px;
+            text-shadow: 0 0 10px #00ffff, 0 0 20px #00ffff, 0 0 40px #0088ff;
+            animation: titleGlow 2s ease-in-out infinite alternate;
+        }
+        @keyframes titleGlow {
+            from { text-shadow: 0 0 10px #00ffff, 0 0 20px #00ffff; }
+            to { text-shadow: 0 0 20px #00ffff, 0 0 40px #00ffff, 0 0 60px #0088ff; }
+        }
+        .subtitle { font-size: 1.2em; color: #ff00ff; margin-top: 10px; letter-spacing: 5px; }
+        .game-info {
+            display: flex;
+            justify-content: center;
+            gap: 40px;
+            padding: 20px;
+            background: rgba(0, 50, 80, 0.5);
+            margin: 20px;
+            border-radius: 10px;
+            border: 1px solid #00ffff;
+            flex-wrap: wrap;
+        }
+        .info-box {
+            text-align: center;
+            padding: 15px 30px;
+            background: rgba(0, 0, 0, 0.5);
+            border-radius: 8px;
+            border: 1px solid #0088ff;
+        }
+        .info-label { font-size: 0.8em; color: #888; text-transform: uppercase; letter-spacing: 2px; }
+        .info-value {
+            font-family: 'Orbitron', sans-serif;
+            font-size: 2em;
+            font-weight: 700;
+            color: #00ff88;
+            text-shadow: 0 0 10px #00ff88;
+        }
+        .storm-warning {
+            background: rgba(255, 0, 100, 0.3) !important;
+            border-color: #ff0066 !important;
+            animation: stormPulse 1s ease-in-out infinite;
+        }
+        @keyframes stormPulse {
+            0%, 100% { box-shadow: 0 0 10px #ff0066; }
+            50% { box-shadow: 0 0 30px #ff0066; }
+        }
+        .modifications {
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            padding: 15px;
+            margin: 0 20px 20px;
+            flex-wrap: wrap;
+        }
+        .mod-badge {
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 0.8em;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+        .mod-power { background: linear-gradient(45deg, #ff6600, #ff9900); color: #000; }
+        .mod-storm { background: linear-gradient(45deg, #6600ff, #9900ff); color: #fff; }
+        .mod-critical { background: linear-gradient(45deg, #ff0066, #ff3399); color: #fff; }
+        .boards-container {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            padding: 20px;
+            max-width: 1800px;
+            margin: 0 auto;
+        }
+        .player-board {
+            background: rgba(0, 20, 40, 0.8);
+            border-radius: 15px;
+            padding: 15px;
+            border: 2px solid #0066aa;
+            transition: all 0.3s ease;
+        }
+        .player-board:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 10px 30px rgba(0, 150, 255, 0.3);
+        }
+        .player-board.eliminated {
+            opacity: 0.5;
+            filter: grayscale(70%);
+            border-color: #333;
+        }
+        .player-board.current-turn {
+            border-color: #00ff00;
+            box-shadow: 0 0 30px rgba(0, 255, 0, 0.5);
+            animation: currentPlayerPulse 1.5s ease-in-out infinite;
+        }
+        @keyframes currentPlayerPulse {
+            0%, 100% { box-shadow: 0 0 20px rgba(0, 255, 0, 0.3); }
+            50% { box-shadow: 0 0 40px rgba(0, 255, 0, 0.6); }
+        }
+        .player-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid #0066aa;
+        }
+        .player-name { font-family: 'Orbitron', sans-serif; font-size: 1.2em; font-weight: 700; }
+        .player-stats { display: flex; gap: 15px; font-size: 0.9em; }
+        .stat { display: flex; align-items: center; gap: 5px; }
+        .hits { color: #00ff00; }
+        .ships { color: #ffaa00; }
+        .grid {
+            display: grid;
+            gap: 1px;
+            background: #001122;
+            padding: 2px;
+            border-radius: 5px;
+        }
+        .cell {
+            aspect-ratio: 1;
+            background: #0a1525;
+            border-radius: 2px;
+            transition: all 0.2s ease;
+        }
+        .cell.ship {
+            background: linear-gradient(135deg, #0066cc, #0044aa);
+            box-shadow: inset 0 0 5px rgba(0, 150, 255, 0.5);
+        }
+        .cell.hit {
+            background: linear-gradient(135deg, #ff3300, #cc0000);
+            box-shadow: 0 0 10px rgba(255, 0, 0, 0.5);
+            animation: hitFlash 0.5s ease-out;
+        }
+        @keyframes hitFlash {
+            0% { transform: scale(1.3); }
+            100% { transform: scale(1); }
+        }
+        .cell.miss { background: #1a2a4a; }
+        .cell.miss::after {
+            content: '.';
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100%;
+            color: #446688;
+            font-size: 0.6em;
+        }
+        .cell.storm {
+            background: linear-gradient(135deg, #6600aa, #4400aa);
+            animation: stormCell 2s ease-in-out infinite;
+        }
+        @keyframes stormCell {
+            0%, 100% { opacity: 0.6; }
+            50% { opacity: 1; }
+        }
+        .legend {
+            display: flex;
+            justify-content: center;
+            gap: 30px;
+            padding: 20px;
+            margin: 20px;
+            background: rgba(0, 30, 60, 0.5);
+            border-radius: 10px;
+            flex-wrap: wrap;
+        }
+        .legend-item { display: flex; align-items: center; gap: 8px; }
+        .legend-color { width: 20px; height: 20px; border-radius: 3px; }
+        .legend-empty { background: #0a1525; }
+        .legend-ship { background: linear-gradient(135deg, #0066cc, #0044aa); }
+        .legend-hit { background: linear-gradient(135deg, #ff3300, #cc0000); }
+        .legend-miss { background: #1a2a4a; }
+        .legend-storm { background: linear-gradient(135deg, #6600aa, #4400aa); }
+        footer { text-align: center; padding: 30px; color: #446688; font-size: 0.9em; }
+        .winner-banner {
+            position: fixed;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            background: linear-gradient(135deg, #001a33, #003366);
+            padding: 40px 60px;
+            border-radius: 20px;
+            border: 3px solid #00ffff;
+            text-align: center;
+            z-index: 1000;
+            animation: winnerAppear 0.5s ease-out;
+            box-shadow: 0 0 100px rgba(0, 255, 255, 0.5);
+        }
+        @keyframes winnerAppear {
+            from { transform: translate(-50%, -50%) scale(0); opacity: 0; }
+            to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+        }
+        .winner-title {
+            font-family: 'Orbitron', sans-serif;
+            font-size: 2.5em;
+            color: #00ff88;
+            text-shadow: 0 0 20px #00ff88;
+            margin-bottom: 20px;
+        }
+        .winner-player {
+            font-family: 'Orbitron', sans-serif;
+            font-size: 4em;
+            color: #ffcc00;
+            text-shadow: 0 0 30px #ffcc00;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>Battleship MPI</h1>
+        <div class="subtitle">Distributed Naval Warfare</div>
+    </header>
+    <div class="game-info" id="gameInfo">
+        <div class="info-box">
+            <div class="info-label">Round</div>
+            <div class="info-value" id="roundNum">--</div>
+        </div>
+        <div class="info-box">
+            <div class="info-label">Current Player</div>
+            <div class="info-value" id="currentPlayer">--</div>
+        </div>
+        <div class="info-box">
+            <div class="info-label">Players Alive</div>
+            <div class="info-value" id="playersAlive">--</div>
+        </div>
+        <div class="info-box storm-warning">
+            <div class="info-label">Storm Zone</div>
+            <div class="info-value" id="stormZone">--</div>
+        </div>
+    </div>
+    <div class="modifications">
+        <span class="mod-badge mod-power">Power Ships: Sink length-5 = Extra Turn</span>
+        <span class="mod-badge mod-storm">Storm Zones: 3x3 blocks every 10 rounds</span>
+        <span class="mod-badge mod-critical">Critical Hits: Every 5th hit reveals adjacent</span>
+    </div>
+    <div class="boards-container" id="boardsContainer"></div>
+    <div class="legend">
+        <div class="legend-item"><div class="legend-color legend-empty"></div><span>Empty</span></div>
+        <div class="legend-item"><div class="legend-color legend-ship"></div><span>Ship</span></div>
+        <div class="legend-item"><div class="legend-color legend-hit"></div><span>Hit</span></div>
+        <div class="legend-item"><div class="legend-color legend-miss"></div><span>Miss</span></div>
+        <div class="legend-item"><div class="legend-color legend-storm"></div><span>Storm</span></div>
+    </div>
+    <footer>
+        <p>MPI Battleship Game - Cloud Computing Project</p>
+        <p>Author: Petre Temelko</p>
+    </footer>
+    <script>
+        const CELL_EMPTY = 0, CELL_SHIP = 1, CELL_HIT = 2, CELL_MISS = 3, CELL_STORM = 4;
+        function getCellClass(value) {
+            switch(value) {
+                case CELL_SHIP: return 'ship';
+                case CELL_HIT: return 'hit';
+                case CELL_MISS: return 'miss';
+                case CELL_STORM: return 'storm';
+                default: return '';
+            }
+        }
+        function renderBoard(player, gridSize, currentPlayer, stormX, stormY) {
+            const board = document.createElement('div');
+            board.className = 'player-board';
+            if (!player.alive) board.classList.add('eliminated');
+            if (player.id === currentPlayer) board.classList.add('current-turn');
+            let gridHtml = player.grid.map((row, y) => 
+                row.map((cell, x) => {
+                    let cellClass = getCellClass(cell);
+                    if (x >= stormX && x < stormX + 3 && y >= stormY && y < stormY + 3 && cell === CELL_EMPTY) {
+                        cellClass = 'storm';
+                    }
+                    return '<div class="cell ' + cellClass + '"></div>';
+                }).join('')
+            ).join('');
+            board.innerHTML = '<div class="player-header"><span class="player-name">' + 
+                (player.alive ? '&#9875;' : '&#128128;') + ' Player ' + player.id + ' (comp' + (player.id + 1) + ')' +
+                '</span><div class="player-stats"><span class="stat hits">&#127919; ' + player.hits + '</span>' +
+                '<span class="stat ships">&#9973; ' + player.ships_remaining + '</span></div></div>' +
+                '<div class="grid" style="grid-template-columns: repeat(' + gridSize + ', 1fr);">' + gridHtml + '</div>';
+            return board;
+        }
+        async function fetchGameState() {
+            try {
+                const response = await fetch('/api/state');
+                const data = await response.json();
+                if (data.error) { console.log('Waiting for game...'); return; }
+                document.getElementById('roundNum').textContent = data.round;
+                document.getElementById('currentPlayer').textContent = 'P' + data.current_player;
+                document.getElementById('playersAlive').textContent = data.players_alive;
+                document.getElementById('stormZone').textContent = '(' + data.storm_x + ', ' + data.storm_y + ')';
+                const container = document.getElementById('boardsContainer');
+                container.innerHTML = '';
+                data.players.forEach(player => {
+                    container.appendChild(renderBoard(player, data.grid_size, data.current_player, data.storm_x, data.storm_y));
+                });
+                if (data.players_alive === 1) {
+                    const winner = data.players.find(p => p.alive);
+                    if (winner && !document.querySelector('.winner-banner')) {
+                        const banner = document.createElement('div');
+                        banner.className = 'winner-banner';
+                        banner.innerHTML = '<div class="winner-title">VICTORY!</div>' +
+                            '<div class="winner-player">Player ' + winner.id + '</div>' +
+                            '<div style="margin-top: 20px; color: #00ffff;">' + winner.hits + ' hits scored!</div>';
+                        document.body.appendChild(banner);
+                    }
+                }
+            } catch (error) { console.error('Error:', error); }
+        }
+        fetchGameState();
+        setInterval(fetchGameState, 500);
+    </script>
+</body>
+</html>'''
+
+@app.route("/")
+def index():
+    return HTML_TEMPLATE
+
+@app.route("/api/state")
+def get_state():
+    try:
+        state_file = "/home/student/game_state.json"
+        if os.path.exists(state_file):
+            with open(state_file, "r") as f:
+                return f.read()
+        else:
+            return jsonify({"error": "Game not started yet"})
+    except Exception as e:
+        return jsonify({"error": str(e)})
+
+if __name__ == "__main__":
+    print("Starting Battleship web server on port 8080...")
+    app.run(host="0.0.0.0", port=8080, debug=False)
+WEBSERVER_EOF
+
+# Copy to comp1
+docker cp /tmp/web_server.py comp1:/home/student/web_server.py
+docker exec comp1 chown "${SSH_USER}:${SSH_USER}" /home/student/web_server.py
+docker exec comp1 chmod +x /home/student/web_server.py
+
+echo "Web server code created on comp1."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 13: Create game startup script
+# ----------------------------------------------------------------------------
+# Script to compile and run the MPI game
+
+echo "=== Step 13: Creating game startup script ==="
+
+cat > /tmp/start_game.sh << 'STARTGAME_EOF'
+#!/bin/bash
+# Battleship MPI Game Startup Script
+# This script compiles and runs the distributed battleship game
+
+echo "=========================================="
+echo "BATTLESHIP MPI GAME - Starting"
+echo "=========================================="
+
+cd /home/student
+
+# Compile the MPI program
+echo "[1/3] Compiling battleship.c with MPI..."
+mpicc -o battleship battleship.c -Wall
+if [ $? -ne 0 ]; then
+    echo "ERROR: Compilation failed!"
+    exit 1
+fi
+echo "Compilation successful!"
+
+# Start the web server in background
+echo "[2/3] Starting web server..."
+python3 web_server.py &
+WEB_PID=$!
+echo "Web server started (PID: $WEB_PID)"
+sleep 2
+
+# Run the MPI game
+echo "[3/3] Starting MPI game with 10 processes..."
+echo "  - Process 0 (comp1): Master/Referee"
+echo "  - Process 1-9 (comp2-comp10): Players"
+echo ""
+echo "=========================================="
+echo "GAME OUTPUT:"
+echo "=========================================="
+
+mpirun --allow-run-as-root \
+    --hostfile /home/student/mpi_hostfile \
+    --mca btl_tcp_if_include eth0 \
+    --mca plm_rsh_args "-o StrictHostKeyChecking=no" \
+    -np 10 \
+    /home/student/battleship
+
+echo ""
+echo "=========================================="
+echo "GAME FINISHED"
+echo "=========================================="
+
+# Keep web server running for viewing final state
+echo "Web server still running. Press Ctrl+C to stop."
+wait $WEB_PID
+STARTGAME_EOF
+
+docker cp /tmp/start_game.sh comp1:/home/student/start_game.sh
+docker exec comp1 chown "${SSH_USER}:${SSH_USER}" /home/student/start_game.sh
+docker exec comp1 chmod +x /home/student/start_game.sh
+
+echo "Game startup script created on comp1."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 14: Distribute MPI program to all player nodes
+# ----------------------------------------------------------------------------
+# Copy the compiled program and necessary files to all player containers
+
+echo "=== Step 14: Setting up player nodes ==="
+
+# First compile on comp1
+echo "Compiling MPI program on comp1..."
+docker exec -u "${SSH_USER}" comp1 bash -c "cd /home/student && mpicc -o battleship battleship.c -Wall"
+
+# Copy to all player nodes
+for ((i=2; i<N; i++)); do
+    CONTAINER_NAME="comp${i}"
+    echo "Setting up ${CONTAINER_NAME}..."
+    
+    # Copy compiled binary
+    docker cp comp1:/home/student/battleship /tmp/battleship_binary
+    docker cp /tmp/battleship_binary "${CONTAINER_NAME}:/home/student/battleship"
+    docker exec "${CONTAINER_NAME}" chown "${SSH_USER}:${SSH_USER}" /home/student/battleship
+    docker exec "${CONTAINER_NAME}" chmod +x /home/student/battleship
+done
+
+rm -f /tmp/battleship_binary
+
+echo "All player nodes configured."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 15: Setup port forwarding from comp0 to comp1 for web access
+# ----------------------------------------------------------------------------
+# comp0 acts as the external web server host
+
+echo "=== Step 15: Setting up web access through comp0 ==="
+
+cat > /tmp/proxy_server.py << 'PROXY_EOF'
+#!/usr/bin/env python3
+"""
+Simple HTTP proxy to forward requests from comp0 to comp1's web server.
+This allows external access through comp0 (the host machine).
+"""
+
+from flask import Flask, Response
+import requests
+
+app = Flask(__name__)
+
+BACKEND_URL = "http://comp1:8080"
+
+@app.route("/", defaults={"path": ""})
+@app.route("/<path:path>")
+def proxy(path):
+    try:
+        resp = requests.get(f"{BACKEND_URL}/{path}")
+        return Response(resp.content, status=resp.status_code, 
+                       content_type=resp.headers.get("Content-Type", "text/html"))
+    except Exception as e:
+        return f"<h1>Waiting for game server...</h1><p>Error: {e}</p>", 503
+
+if __name__ == "__main__":
+    print("Proxy server starting on port 8080...")
+    print("Forwarding requests to comp1:8080")
+    app.run(host="0.0.0.0", port=8080, debug=False)
+PROXY_EOF
+
+docker cp /tmp/proxy_server.py comp0:/home/student/proxy_server.py
+docker exec comp0 chown "${SSH_USER}:${SSH_USER}" /home/student/proxy_server.py
+docker exec comp0 chmod +x /home/student/proxy_server.py
+
+# Install requests library on comp0
+docker exec comp0 pip3 install requests
+
+echo "Web proxy configured on comp0."
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 16: Create cleanup script for this battleship setup
+# ----------------------------------------------------------------------------
+
+echo "=== Step 16: Creating cleanup script ==="
+
+cat > cleanup_battleship.sh << 'CLEANUP_SCRIPT'
+#!/bin/bash
+# Cleanup script for Battleship MPI cluster
+
+echo "=== Cleaning up Battleship MPI Cluster ==="
+
+echo "Stopping and removing containers..."
+for i in {0..10}; do
+    docker stop "comp${i}" 2>/dev/null || true
+    docker rm "comp${i}" 2>/dev/null || true
+done
+
+echo "Removing Docker network..."
+docker network rm battleship-network 2>/dev/null || true
+
+echo "Removing Docker image..."
+docker rmi battleship-mpi-cluster 2>/dev/null || true
+
+echo "Removing SSH keys..."
+rm -f id_rsa_cluster id_rsa_cluster.pub
+
+echo "Removing generated files..."
+rm -f Dockerfile
+
+echo "Removing temporary files..."
+rm -f /tmp/battleship.c /tmp/web_server.py /tmp/start_game.sh /tmp/proxy_server.py /tmp/battleship_binary
+
+echo "=== Cleanup complete ==="
+CLEANUP_SCRIPT
+
+chmod +x cleanup_battleship.sh
+
+echo "Cleanup script created: cleanup_battleship.sh"
+echo ""
+
+# ----------------------------------------------------------------------------
+# STEP 17: Display cluster information
+# ----------------------------------------------------------------------------
+
+echo "============================================================================"
+echo "BATTLESHIP MPI CLUSTER - SETUP COMPLETE!"
+echo "============================================================================"
+echo ""
+echo "CLUSTER LAYOUT:"
+echo "  comp0 (172.20.0.10) - Web host (proxy to comp1)"
+echo "  comp1 (172.20.0.11) - Master/Referee (MPI rank 0)"
+echo "  comp2 (172.20.0.12) - Player 1 (MPI rank 1)"
+echo "  comp3 (172.20.0.13) - Player 2 (MPI rank 2)"
+echo "  comp4 (172.20.0.14) - Player 3 (MPI rank 3)"
+echo "  comp5 (172.20.0.15) - Player 4 (MPI rank 4)"
+echo "  comp6 (172.20.0.16) - Player 5 (MPI rank 5)"
+echo "  comp7 (172.20.0.17) - Player 6 (MPI rank 6)"
+echo "  comp8 (172.20.0.18) - Player 7 (MPI rank 7)"
+echo "  comp9 (172.20.0.19) - Player 8 (MPI rank 8)"
+echo "  comp10 (172.20.0.20) - Player 9 (MPI rank 9)"
+echo ""
+echo "GAME MODIFICATIONS (3 custom rules):"
+echo "  1. POWER SHIPS: Sinking a length-5 ship grants an extra turn"
+echo "  2. STORM ZONES: 3x3 areas block attacks, move every 10 rounds"
+echo "  3. CRITICAL HITS: Every 5th successful hit reveals an adjacent cell"
+echo ""
+echo "TO START THE GAME:"
+echo "  1. Start the proxy server on comp0 (for web access):"
+echo "     docker exec -d comp0 python3 /home/student/proxy_server.py"
+echo ""
+echo "  2. Run the game from comp1:"
+echo "     docker exec -it comp1 /home/student/start_game.sh"
+echo ""
+echo "  3. View the game in your browser:"
+echo "     http://localhost:${WEB_PORT}"
+echo ""
+echo "TO CLEANUP:"
+echo "  ./cleanup_battleship.sh"
+echo ""
+echo "============================================================================"
+
+# ----------------------------------------------------------------------------
+# STEP 18: Auto-start the game
+# ----------------------------------------------------------------------------
+
+echo ""
+echo "=== Step 18: Starting the game automatically ==="
+echo ""
+
+# Start proxy server on comp0
+echo "Starting web proxy on comp0..."
+docker exec -d -u "${SSH_USER}" comp0 python3 /home/student/proxy_server.py
+sleep 2
+
+echo ""
+echo "============================================================================"
+echo "STARTING BATTLESHIP GAME!"
+echo "============================================================================"
+echo ""
+echo "Open your browser and navigate to: http://localhost:${WEB_PORT}"
+echo "to watch the game in real-time!"
+echo ""
+echo "Game output will appear below..."
+echo ""
+
+# Start the game on comp1
+docker exec -u "${SSH_USER}" comp1 /home/student/start_game.sh
+
+echo ""
+echo "============================================================================"
+echo "GAME COMPLETED!"
+echo "============================================================================"
+echo "The web interface shows the final game state."
+echo "You can still view it at: http://localhost:${WEB_PORT}"
+echo ""
+echo "To run another game, execute:"
+echo "  docker exec -u student comp1 /home/student/start_game.sh"
+echo ""
+echo "To clean up all resources:"
+echo "  ./cleanup_battleship.sh"
+echo "============================================================================"
