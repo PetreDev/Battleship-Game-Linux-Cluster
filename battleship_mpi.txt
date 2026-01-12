@@ -1678,3 +1678,285 @@ echo ""
 echo "To clean up all resources:"
 echo "  ./cleanup_battleship.sh"
 echo "============================================================================"
+
+# ==========================================
+# GAME OUTPUT:
+# ==========================================
+# Process started: rank 0 of 10
+# [MASTER] Initializing game...
+# [MASTER] Player 1: Placed ship of length 5 at (10,0) horizontal
+# [MASTER] Player 1: Placed ship of length 5 at (3,5) vertical
+# [MASTER] Player 1: Placed ship of length 4 at (10,7) horizontal
+# [MASTER] Player 1: Placed ship of length 4 at (9,15) vertical
+# [MASTER] Player 1: Placed ship of length 3 at (10,6) horizontal
+# [MASTER] Player 1: Placed ship of length 3 at (8,17) vertical
+# [MASTER] Player 1: Placed ship of length 2 at (13,1) vertical
+# [MASTER] Player 1: Placed ship of length 2 at (5,6) vertical
+# [MASTER] Player 1: Placed ship of length 1 at (16,17) horizontal
+# [MASTER] Player 1: Placed ship of length 1 at (8,7) horizontal
+# [MASTER] Player 2: Placed ship of length 5 at (11,2) vertical
+# [MASTER] Player 2: Placed ship of length 5 at (8,13) vertical
+# [MASTER] Player 2: Placed ship of length 4 at (5,19) horizontal
+# [MASTER] Player 2: Placed ship of length 4 at (11,13) vertical
+# [MASTER] Player 2: Placed ship of length 3 at (10,10) horizontal
+# [MASTER] Player 2: Placed ship of length 3 at (2,6) vertical
+# [MASTER] Player 2: Placed ship of length 2 at (15,14) vertical
+# [MASTER] Player 2: Placed ship of length 2 at (0,17) vertical
+# [MASTER] Player 2: Placed ship of length 1 at (3,14) horizontal
+# [MASTER] Player 2: Placed ship of length 1 at (0,14) vertical
+# [MASTER] Player 3: Placed ship of length 5 at (17,15) vertical
+# [MASTER] Player 3: Placed ship of length 5 at (7,8) horizontal
+# [MASTER] Player 3: Placed ship of length 4 at (14,14) horizontal
+# [MASTER] Player 3: Placed ship of length 4 at (17,5) vertical
+# [MASTER] Player 3: Placed ship of length 3 at (6,15) vertical
+# [MASTER] Player 3: Placed ship of length 3 at (1,17) horizontal
+# [MASTER] Player 3: Placed ship of length 2 at (13,4) horizontal
+# [MASTER] Player 3: Placed ship of length 2 at (0,0) horizontal
+# [MASTER] Player 3: Placed ship of length 1 at (11,12) vertical
+# [MASTER] Player 3: Placed ship of length 1 at (15,9) horizontal
+# [MASTER] Player 4: Placed ship of length 5 at (8,9) horizontal
+# [MASTER] Player 4: Placed ship of length 5 at (2,0) horizontal
+# [MASTER] Player 4: Placed ship of length 4 at (6,6) vertical
+# [MASTER] Player 4: Placed ship of length 4 at (13,7) vertical
+# [MASTER] Player 4: Placed ship of length 3 at (6,13) vertical
+# [MASTER] Player 4: Placed ship of length 3 at (5,18) horizontal
+# [MASTER] Player 4: Placed ship of length 2 at (14,10) horizontal
+# [MASTER] Player 4: Placed ship of length 2 at (18,13) vertical
+# [MASTER] Player 4: Placed ship of length 1 at (16,9) horizontal
+# [MASTER] Player 4: Placed ship of length 1 at (14,11) vertical
+# [MASTER] Player 5: Placed ship of length 5 at (19,9) vertical
+# [MASTER] Player 5: Placed ship of length 5 at (11,14) vertical
+# [MASTER] Player 5: Placed ship of length 4 at (13,0) horizontal
+# [MASTER] Player 5: Placed ship of length 4 at (0,18) horizontal
+# [MASTER] Player 5: Placed ship of length 3 at (15,12) vertical
+# [MASTER] Player 5: Placed ship of length 3 at (11,10) horizontal
+# [MASTER] Player 5: Placed ship of length 2 at (0,11) horizontal
+# [MASTER] Player 5: Placed ship of length 2 at (12,4) horizontal
+# [MASTER] Player 5: Placed ship of length 1 at (18,15) vertical
+# [MASTER] Player 5: Placed ship of length 1 at (3,12) horizontal
+# [MASTER] Player 6: Placed ship of length 5 at (8,4) horizontal
+# [MASTER] Player 6: Placed ship of length 5 at (13,2) vertical
+# [MASTER] Player 6: Placed ship of length 4 at (9,6) vertical
+# [MASTER] Player 6: Placed ship of length 4 at (5,1) vertical
+# [MASTER] Player 6: Placed ship of length 3 at (2,0) horizontal
+# [MASTER] Player 6: Placed ship of length 3 at (8,11) vertical
+# [MASTER] Player 6: Placed ship of length 2 at (3,6) vertical
+# [MASTER] Player 6: Placed ship of length 2 at (14,1) horizontal
+# [MASTER] Player 6: Placed ship of length 1 at (10,7) vertical
+# [MASTER] Player 6: Placed ship of length 1 at (18,5) horizontal
+# [MASTER] Player 7: Placed ship of length 5 at (18,8) vertical
+# [MASTER] Player 7: Placed ship of length 5 at (1,5) vertical
+# [MASTER] Player 7: Placed ship of length 4 at (7,7) vertical
+# [MASTER] Player 7: Placed ship of length 4 at (9,16) horizontal
+# [MASTER] Process started: rank 1 of 10
+# [PLAYER 1] Ready and waiting for game to start...
+# Process started: rank 3 of 10
+# [PLAYER 3] Ready and waiting for game to start...
+# Player 7: Placed ship of length 3 at (17,15) vertical
+# [MASTER] Player 7: Placed ship of length 3 at (8,5) horizontal
+# [MASTER] Player 7: Placed ship of length 2 at (2,6) horizontal
+# [MASTER] Player 7: Placed ship of length 2 at (2,4) horizontal
+# [MASTER] Player 7: Placed ship of length 1 at (19,15) horizontal
+# [MASTER] Player 7: Placed ship of length 1 at (6,16) horizontal
+# [MASTER] Player 8: Placed ship of length 5 at (14,3) vertical
+# [MASTER] Player 8: Placed ship of length 5 at (14,12) vertical
+# [MASTER] Player 8: Placed ship of length 4 at (5,5) vertical
+# [MASTER] Player 8: Placed ship of length 4 at (9,11) horizontal
+# [MASTER] Player 8: Placed ship of length 3 at (17,0) horizontal
+# [MASTER] Player 8: Placed ship of length 3 at (5,14) horizontal
+# [MASTER] Player 8: Placed ship of length 2 at (4,16) vertical
+# [MASTER] Player 8: Placed ship of length 2 at (13,8) horizontal
+# [MASTER] Player 8: Placed ship of length 1 at (19,14) horizontal
+# [MASTER] Player 8: Placed ship of length 1 at (2,0) vertical
+# [MASTER] Player 9: Placed ship of length 5 at (12,14) horizontal
+# [MASTER] Player 9: Placed ship of length 5 at (11,11) vertical
+# [MASTER] Player 9: Placed ship of length 4 at (15,17) horizontal
+# [MASTER] Player 9: Placed ship of length 4 at (19,7) vertical
+# [MASTER] Player 9: Placed ship of length 3 at (4,12) horizontal
+# [MASTER] Player 9: Placed ship of length 3 at (7,9) horizontal
+# [MASTER] Player 9: Placed ship of length 2 at (7,2) horizontal
+# [MASTER] Player 9: Placed ship of length 2 at (10,1) horizontal
+# [MASTER] Player 9: Placed ship of length 1 at (1,15) horizontal
+# [MASTER] Player 9: Placed ship of length 1 at (4,8) horizontal
+# [MASTER] Game initialized with 9 players on 20x20 grid
+# [MASTER] Initial storm zone at (4, 3)
+# 
+# [MASTER] ========================================
+# [MASTER] BATTLESHIP GAME STARTING!
+# [MASTER] ========================================
+# 
+# 
+# [MASTER] Round 0 - Player 1's turn
+# [MASTER] Sending game state to Player 1 (rank 1)...
+# Process started: rank 6 of 10
+# [PLAYER 6] Ready and waiting for game to start...
+# Process started: rank 2 of 10
+# [PLAYER 2] Ready and waiting for game to start...
+# Process started: rank 8 of 10
+# [PLAYER 8] Ready and waiting for game to start...
+# Process started: rank 5 of 10
+# [PLAYER 5] Ready and waiting for game to start...
+# [MASTER] Waiting for move from Player 1...
+# [MASTER] Player 1 attacks Player 3 at (9, 8)
+# [MASTER] HIT! Ship of length 5
+# [MASTER] Sending result to Player 1...
+# Process started: rank 7 of 10
+# [PLAYER 7] Ready and waiting for game to start...
+# Process started: rank 9 of 10
+# [PLAYER 9] Ready and waiting for game to start...
+# Process started: rank 4 of 10
+# [PLAYER 4] Ready and waiting for game to start...
+# [PLAYER 1] Received game state - Round 0, my turn!
+# [PLAYER 1] Attacking Player 3 at (9, 8)
+# [PLAYER 1] HIT!
+# 
+# [MASTER] Round 1 - Player 2's turn
+# [MASTER] Sending game state to Player 2 (rank 2)...
+# [MASTER] Waiting for move from Player 2...
+# [MASTER] Player 2 attacks Player 5 at (2, 17)
+# [MASTER] MISS!
+# [MASTER] Sending result to Player 2...
+# [PLAYER 2] Received game state - Round 1, my turn!
+# [PLAYER 2] Attacking Player 5 at (2, 17)
+# [PLAYER 2] Miss...
+# 
+# [MASTER] Round 2 - Player 3's turn
+# [MASTER] Sending game state to Player 3 (rank 3)...
+# [MASTER] Waiting for move from Player 3...
+# [MASTER] Player 3 attacks Player 7 at (10, 16)
+# [MASTER] HIT! Ship of length 4
+# [MASTER] Sending result to Player 3...
+# [PLAYER 3] Received game state - Round 2, my turn!
+# [PLAYER 3] Attacking Player 7 at (10, 16)
+# [PLAYER 3] HIT!
+# 
+# [MASTER] Round 3 - Player 4's turn
+# [MASTER] Sending game state to Player 4 (rank 4)...
+# [MASTER] Waiting for move from Player 4...
+# [MASTER] Player 4 attacks Player 6 at (3, 6)
+# [PLAYER 4] Received game state - Round 3, my turn!
+# [PLAYER 4] Attacking Player 6 at (3, 6)
+# [MASTER] Cell already attacked
+# [MASTER] Sending result to Player 4...
+# [PLAYER 4] Miss...
+# 
+# [MASTER] Round 4 - Player 5's turn
+# [MASTER] Sending game state to Player 5 (rank 5)...
+# [MASTER] Waiting for move from Player 5...
+# [MASTER] Player 5 attacks Player 2 at (1, 7)
+# [MASTER] MISS!
+# [MASTER] Sending result to Player 5...
+# [PLAYER 5] Received game state - Round 4, my turn!
+# [PLAYER 5] Attacking Player 2 at (1, 7)
+# [PLAYER 5] Miss...
+# 
+# [MASTER] Round 5 - Player 6's turn
+# [MASTER] Sending game state to Player 6 (rank 6)...
+# [MASTER] Waiting for move from Player 6...
+# [MASTER] Player 6 attacks Player 9 at (13, 14)
+# [MASTER] HIT! Ship of length 5
+# [MASTER] Sending result to Player 6...
+# [PLAYER 6] Received game state - Round 5, my turn!
+# [PLAYER 6] Attacking Player 9 at (13, 14)
+# [PLAYER 6] HIT!
+# 
+# [MASTER] Round 6 - Player 7's turn
+# [MASTER] Sending game state to Player 7 (rank 7)...
+# [MASTER] Waiting for move from Player 7...
+# [MASTER] Player 7 attacks Player 8 at (16, 8)
+# [MASTER] MISS!
+# [PLAYER 7] Received game state - Round 6, my turn!
+# [PLAYER 7] Attacking Player 8 at (16, 8)
+# [MASTER] Sending result to Player 7...
+# [PLAYER 7] Miss...
+# 
+# [MASTER] Round 7 - Player 8's turn
+# [MASTER] Sending game state to Player 8 (rank 8)...
+# [MASTER] Waiting for move from Player 8...
+# [PLAYER 8] Received game state - Round 7, my turn!
+# [PLAYER 8] Attacking Player 4 at (12, 6)
+# [MASTER] Player 8 attacks Player 4 at (12, 6)
+# [MASTER] MISS!
+# [MASTER] Sending result to Player 8...
+# [PLAYER 8] Miss...
+# 
+# [MASTER] Round 8 - Player 9's turn
+# [MASTER] Sending game state to Player 9 (rank 9)...
+# [MASTER] Waiting for move from Player 9...
+# [MASTER] Player 9 attacks Player 4 at (15, 12)
+# [MASTER] MISS!
+# [MASTER] Sending result to Player 9...
+# [PLAYER 9] Received game state - Round 8, my turn!
+# [PLAYER 9] Attacking Player 4 at (15, 12)
+# [PLAYER 9] Miss...
+# 
+# [MASTER] Round 9 - Player 1's turn
+# [MASTER] Sending game state to Player 1 (rank 1)...
+# [MASTER] Waiting for move from Player 1...
+# [MASTER] Player 1 attacks Player 6 at (8, 18)
+# [MASTER] MISS!
+# [MASTER] Sending result to Player 1...
+# [PLAYER 1] Received game state - Round 9, my turn!
+# [PLAYER 1] Attacking Player 6 at (8, 18)
+# [PLAYER 1] Miss...
+# 
+# [MASTER] Round 10 - Player 2's turn
+# [MASTER] STORM ZONE moved to (2, 6)!
+# [MASTER] Sending game state to Player 2 (rank 2)...
+# [MASTER] Waiting for move from Player 2...
+# [MASTER] Player 2 attacks Player 9 at (2, 19)
+# [MASTER] MISS!
+# [MASTER] Sending result to Player 2...
+# [PLAYER 2] Received game state - Round 10, my turn!
+# [PLAYER 2] Attacking Player 9 at (2, 19)
+# [PLAYER 2] Miss...
+# 
+# [MASTER] Round 11 - Player 3's turn
+# [MASTER] Sending game state to Player 3 (rank 3)...
+# [MASTER] Waiting for move from Player 3...
+# [MASTER] Player 3 attacks Player 7 at (15, 12)
+# [MASTER] MISS!
+# [MASTER] Sending result to Player 3...
+# [PLAYER 3] Received game state - Round 11, my turn!
+# [PLAYER 3] Attacking Player 7 at (15, 12)
+# [PLAYER 3] Miss...
+# 
+# [MASTER] Round 12 - Player 4's turn
+# [MASTER] Sending game state to Player 4 (rank 4)...
+# [MASTER] Waiting for move from Player 4...
+# [MASTER] Player 4 attacks Player 7 at (5, 17)
+# [MASTER] MISS!
+# [MASTER] Sending result to Player 4...
+# [PLAYER 4] Received game state - Round 12, my turn!
+# [PLAYER 4] Attacking Player 7 at (5, 17)
+# [PLAYER 4] Miss...
+# 
+# [MASTER] Round 13 - Player 5's turn
+# [MASTER] Sending game state to Player 5 (rank 5)...
+# [MASTER] Waiting for move from Player 5...
+# [MASTER] Player 5 attacks Player 1 at (13, 11)
+# [MASTER] MISS!
+# [MASTER] Sending result to Player 5...
+# [PLAYER 5] Received game state - Round 13, my turn!
+# [PLAYER 5] Attacking Player 1 at (13, 11)
+# [PLAYER 5] Miss...
+# 
+# [MASTER] Round 14 - Player 6's turn
+# [MASTER] Sending game state to Player 6 (rank 6)...
+# [MASTER] Waiting for move from Player 6...
+# [MASTER] Player 6 attacks Player 1 at (5, 14)
+# [MASTER] MISS!
+# [MASTER] Sending result to Player 6...
+# [PLAYER 6] Received game state - Round 14, my turn!
+# [PLAYER 6] Attacking Player 1 at (5, 14)
+# [PLAYER 6] Miss...
+# 
+# [MASTER] Round 15 - Player 7's turn
+# [MASTER] Sending game state to Player 7 (rank 7)...
+# [MASTER] Waiting for move from Player 7...
+# [MASTER] Player 7 attacks Player 9 at (10, 10)
+# [MASTER] MISS!
+# [MASTER] Sending result to Player 7...
+# [PLAYER 7] Received game state - Round 15, my turn!
+# [PLAYER 7] Attacking Player 9 at (10, 10)
+# [PLAYER 7] Miss...
